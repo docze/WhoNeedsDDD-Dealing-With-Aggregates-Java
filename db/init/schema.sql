@@ -11,7 +11,7 @@ create table if not exists cart_item (
   product_code text not null,
   price numeric(19,4) not null,
   currency char(3) not null,
-  qty int not null check (qty > 0),
+  qty int not null,
   position int not null,
   unique(cart_id, position)
 );
