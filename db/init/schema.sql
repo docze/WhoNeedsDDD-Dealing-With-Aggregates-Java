@@ -1,6 +1,7 @@
 -- Schema for training carts
 create table if not exists cart (
   id uuid primary key,
+  number_of_items int,
   created_at timestamptz not null default now(),
   version int not null default 0
 );
@@ -11,9 +12,7 @@ create table if not exists cart_item (
   product_code text not null,
   price numeric(19,4) not null,
   currency char(3) not null,
-  qty int not null,
-  position int not null,
-  unique(cart_id, position)
+  qty int not null
 );
 
 -- Helpful index

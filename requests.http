@@ -1,0 +1,19 @@
+### POST create cart
+POST http://localhost:9090/cart
+Content-Type: application/json
+
+> {% client.global.set("cartId", response.body.id); %}
+
+### GET request to example server
+GET http://localhost:9090/cart/{{cartId}}
+
+### POST request to add an item to the cart
+POST http://localhost:9090/cart/{{cartId}}/item
+Content-Type: application/json
+
+{
+  "productCode": "Product Code",
+  "price": 19.99,
+  "currency": "USD",
+  "qty": 1
+}
