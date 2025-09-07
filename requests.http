@@ -1,14 +1,14 @@
 ### POST create cart
-POST http://localhost:9090/cart
+POST http://localhost:9090/carts
 Content-Type: application/json
 
 > {% client.global.set("cartId", response.body.id); %}
 
 ### GET request to example server
-GET http://localhost:9090/cart/{{cartId}}
+GET http://localhost:9090/carts/{{cartId}}
 
 ### POST request to add an item to the cart
-POST http://localhost:9090/cart/{{cartId}}/item
+POST http://localhost:9090/carts/{{cartId}}/items
 Content-Type: application/json
 
 {
@@ -17,3 +17,28 @@ Content-Type: application/json
   "currency": "USD",
   "qty": 1
 }
+
+> {% client.global.set("itemId1", response.body.id); %}
+
+### DELETE item from cart
+DELETE http://localhost:9090/carts/{{cartId}}/items/{{itemId1}}
+
+### PUT change single item quantity
+PUT http://localhost:9090/carts/{{cartId}}/items/{{itemId1}}
+Content-Type: application/json
+
+{
+  "itemId": "346cef6e-d032-4c27-9642-785b8c3d3e5d",
+  "qty": 3
+}
+
+###
+
+### PUT replace all items in cart
+PUT http://localhost:9090/carts/{{cartId}}/items
+Content-Type: application/json
+
+[
+  { "itemId": "{{itemId1}}", "qty": 2 },
+  { "itemId": "{{itemId2}}", "qty": 5 }
+]
