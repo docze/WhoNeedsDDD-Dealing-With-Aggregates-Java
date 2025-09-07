@@ -15,7 +15,7 @@ Content-Type: application/json
   "productCode": "Product Code",
   "price": 19.99,
   "currency": "USD",
-  "qty": 1
+  "qty": 5
 }
 
 > {% client.global.set("itemId1", response.body.id); %}
@@ -28,8 +28,8 @@ PUT http://localhost:9090/carts/{{cartId}}/items/{{itemId1}}
 Content-Type: application/json
 
 {
-  "itemId": "346cef6e-d032-4c27-9642-785b8c3d3e5d",
-  "qty": 3
+  "itemId": "{{itemId1}}",
+  "qty": 0
 }
 
 ###
