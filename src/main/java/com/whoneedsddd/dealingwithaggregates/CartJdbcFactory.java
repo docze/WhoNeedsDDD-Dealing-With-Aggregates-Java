@@ -30,6 +30,9 @@ public class CartJdbcFactory {
     private static final String DELETE_CART =
             "DELETE FROM cart WHERE id = ?";
 
+    private static final String INSERT_CART =
+            "INSERT INTO cart (id, created_at, version, number_of_items) VALUES (?, ?, ?, ?)";
+
     public Cart find(Connection connection, UUID cartId) throws SQLException {
         UUID id;
         OffsetDateTime createdAt;
@@ -72,6 +75,17 @@ public class CartJdbcFactory {
             upd.setInt(1, cart.getNumberOfItems());
             upd.setObject(2, cart.getId(), Types.OTHER);
             upd.setInt(3, cart.getVersion());
+            int rows = upd.executeUpdate();
+
+            if (rows == 0) {
+                try (PreparedStatement insCart = connection.prepareStatement(INSERT_CART)) {
+                    insCart.setObject(1, cart.getId(), Types.OTHER);
+                    insCart.setObject(2, cart.getCreatedAt());
+                    insCart.setInt(3, cart.getVersion());
+                    insCart.setInt(4, cart.getNumberOfItems());
+                    insCart.executeUpdate();
+                }
+            }
         }
 
         try (PreparedStatement del = connection.prepareStatement(DELETE_ITEMS_BY_CART)) {
@@ -92,6 +106,7 @@ public class CartJdbcFactory {
             ins.executeBatch();
         }
     }
+
 
     public void delete(Connection connection, UUID cartId) throws SQLException {
         try (PreparedStatement delItems = connection.prepareStatement(DELETE_ITEMS_BY_CART)) {

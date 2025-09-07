@@ -14,6 +14,15 @@ public class Cart {
     private int version;
     private final List<CartItem> items;
 
+    public Cart(UUID id) {
+        this.id = Objects.requireNonNull(id);
+        this.createdAt = OffsetDateTime.now();
+        this.numberOfItems = 0;
+        this.version = 1;
+        this.items = new ArrayList<>();
+    }
+
+
     public Cart(UUID id, OffsetDateTime createdAt, int numberOfItems, int version) {
         this.id = Objects.requireNonNull(id);
         this.createdAt = Objects.requireNonNull(createdAt);
