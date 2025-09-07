@@ -29,7 +29,7 @@ Content-Type: application/json
 
 {
   "itemId": "{{itemId1}}",
-  "qty": 0
+  "qty": 3
 }
 
 ###
@@ -40,5 +40,5 @@ Content-Type: application/json
 
 [
   { "itemId": "{{itemId1}}", "qty": 2 },
-  { "itemId": "{{itemId2}}", "qty": 5 }
+  { "itemId": "{{itemId2}}", "qty": 1 }
 ]
