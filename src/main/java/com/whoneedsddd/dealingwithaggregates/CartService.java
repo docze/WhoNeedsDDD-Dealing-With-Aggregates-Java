@@ -6,9 +6,8 @@ import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.sql.*;
 import java.time.OffsetDateTime;
-import java.util.ArrayList;
-import java.util.List;
-import java.util.UUID;
+import java.util.*;
+import java.util.stream.Collectors;
 
 @Component
 public class CartService {
@@ -33,44 +32,33 @@ public class CartService {
         }
     }
 
-    public UUID addItemToCart(UUID cartId, CartAddItemRequest item) {
-        if (item.qty() <= 0) {
-            throw new IllegalArgumentException("Quantity must be > 0");
-        }
+    public UUID addItemToCart(UUID cartId, CartAddItemRequest req) {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                ensureCurrencyCompatible(connection, cartId, item.currency());
+                Cart cart = loadCartAggregate(connection, cartId);
 
                 UUID itemId = UUID.randomUUID();
-                String insertItemSql = "INSERT INTO cart_item (id, cart_id, product_code, price, currency, qty) " +
-                        "VALUES (?, ?, ?, ?, ?, ?)";
-                try (PreparedStatement stmt = connection.prepareStatement(insertItemSql)) {
-                    stmt.setObject(1, itemId, Types.OTHER);
-                    stmt.setObject(2, cartId, Types.OTHER);
-                    stmt.setString(3, item.productCode());
-                    stmt.setBigDecimal(4, item.price());
-                    stmt.setString(5, item.currency());
-                    stmt.setInt(6, item.qty());
-                    stmt.executeUpdate();
-                }
+                CartItem newItem = new CartItem(
+                        itemId,
+                        req.productCode(),
+                        req.price(),
+                        req.currency(),
+                        req.qty()
+                );
 
-                String updateCartSql = "UPDATE cart SET number_of_items = number_of_items + ? WHERE id = ?";
-                try (PreparedStatement stmt = connection.prepareStatement(updateCartSql)) {
-                    stmt.setInt(1, item.qty());
-                    stmt.setObject(2, cartId, Types.OTHER);
-                    stmt.executeUpdate();
-                }
+                cart.addItem(newItem);
 
-                validateCartOrThrow(connection, cartId);
+                insertItem(connection, cartId, newItem);
+                updateCartItemsCountAbsolute(connection, cartId, cart.getNumberOfItems());
 
                 connection.commit();
                 return itemId;
-            } catch (SQLException | RuntimeException ex) {
-                connection.rollback();
+            } catch (RuntimeException | SQLException ex) {
+                try { connection.rollback(); } catch (SQLException ignore) {}
                 throw new RuntimeException("Error adding item to cart", ex);
             } finally {
-                connection.setAutoCommit(true);
+                try { connection.setAutoCommit(true); } catch (SQLException ignore) {}
             }
         } catch (SQLException e) {
             throw new RuntimeException("Error adding item to cart", e);
@@ -79,131 +67,60 @@ public class CartService {
 
     public CartResponse getCart(UUID cartId) {
         try (Connection connection = dataSource.getConnection()) {
-            String selectCartSql = "SELECT id, created_at, number_of_items, version FROM cart WHERE id = ?";
-            try (PreparedStatement stmt = connection.prepareStatement(selectCartSql)) {
-                stmt.setObject(1, cartId, Types.OTHER);
-                try (ResultSet rs = stmt.executeQuery()) {
-                    if (rs.next()) {
-                        UUID id = (UUID) rs.getObject("id");
-                        OffsetDateTime createdAt = rs.getObject("created_at", OffsetDateTime.class);
-                        int numberOfItems = rs.getInt("number_of_items");
-                        int version = rs.getInt("version");
-
-                        String selectItemsSql = "SELECT id, product_code, price, currency, qty FROM cart_item WHERE cart_id = ?";
-                        try (PreparedStatement itemStmt = connection.prepareStatement(selectItemsSql)) {
-                            itemStmt.setObject(1, cartId, Types.OTHER);
-                            try (ResultSet itemRs = itemStmt.executeQuery()) {
-                                List<CartItemResponse> items = new ArrayList<>();
-                                while (itemRs.next()) {
-                                    UUID itemId = (UUID) itemRs.getObject("id");
-                                    String productCode = itemRs.getString("product_code");
-                                    BigDecimal price = itemRs.getBigDecimal("price");
-                                    String currency = itemRs.getString("currency");
-                                    int qty = itemRs.getInt("qty");
-                                    items.add(new CartItemResponse(itemId, productCode, price, currency, qty));
-                                }
-                                return new CartResponse(id, createdAt, numberOfItems, version, items);
-                            }
-                        }
-                    }
-                }
-            }
+            Cart cart = loadCartAggregate(connection, cartId);
+            List<CartItemResponse> items = cart.getItems().stream()
+                    .map(i -> new CartItemResponse(i.getId(), i.getProductCode(), i.getPrice(), i.getCurrency(), i.getQty()))
+                    .collect(Collectors.toList());
+            return new CartResponse(
+                    cart.getId(),
+                    cart.getCreatedAt(),
+                    cart.getNumberOfItems(),
+                    cart.getVersion(),
+                    items
+            );
         } catch (SQLException e) {
             throw new IllegalStateException("Error retrieving cart", e);
         }
-        throw new IllegalStateException("Error retrieving cart");
     }
 
     public void removeItemFromCart(UUID cartId, UUID itemId) {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                int itemQty = 0;
-                String selectItemSql = "SELECT qty FROM cart_item WHERE id = ? AND cart_id = ?";
-                try (PreparedStatement stmt = connection.prepareStatement(selectItemSql)) {
-                    stmt.setObject(1, itemId, Types.OTHER);
-                    stmt.setObject(2, cartId, Types.OTHER);
-                    try (ResultSet rs = stmt.executeQuery()) {
-                        if (rs.next()) {
-                            itemQty = rs.getInt("qty");
-                        } else {
-                            throw new IllegalStateException("Item not found in cart");
-                        }
-                    }
-                }
+                Cart cart = loadCartAggregate(connection, cartId);
 
-                String deleteItemSql = "DELETE FROM cart_item WHERE id = ? AND cart_id = ?";
-                try (PreparedStatement stmt = connection.prepareStatement(deleteItemSql)) {
-                    stmt.setObject(1, itemId, Types.OTHER);
-                    stmt.setObject(2, cartId, Types.OTHER);
-                    stmt.executeUpdate();
-                }
+                cart.removeItem(itemId);
 
-                String updateCartSql = "UPDATE cart SET number_of_items = number_of_items - ? WHERE id = ?";
-                try (PreparedStatement stmt = connection.prepareStatement(updateCartSql)) {
-                    stmt.setInt(1, itemQty);
-                    stmt.setObject(2, cartId, Types.OTHER);
-                    stmt.executeUpdate();
-                }
-
-                validateCartOrThrow(connection, cartId);
+                deleteItem(connection, cartId, itemId);
+                updateCartItemsCountAbsolute(connection, cartId, cart.getNumberOfItems());
 
                 connection.commit();
-            } catch (SQLException | RuntimeException ex) {
-                connection.rollback();
+            } catch (RuntimeException | SQLException ex) {
+                try { connection.rollback(); } catch (SQLException ignore) {}
                 throw new RuntimeException("Error removing item from cart", ex);
             } finally {
-                connection.setAutoCommit(true);
+                try { connection.setAutoCommit(true); } catch (SQLException ignore) {}
             }
         } catch (SQLException e) {
             throw new RuntimeException("Error removing item from cart", e);
         }
     }
 
-    public void updateItemInCart(UUID cartId, UUID itemId, ChangeNumberOfItemRequest item) {
-        if (item.qty() <= 0) {
-            throw new IllegalArgumentException("Quantity must be > 0");
-        }
+    public void updateItemInCart(UUID cartId, UUID itemId, ChangeNumberOfItemRequest req) {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                int oldQty = 0;
-                String selectItemSql = "SELECT qty, currency FROM cart_item WHERE id = ? AND cart_id = ?";
-                try (PreparedStatement stmt = connection.prepareStatement(selectItemSql)) {
-                    stmt.setObject(1, itemId, Types.OTHER);
-                    stmt.setObject(2, cartId, Types.OTHER);
-                    try (ResultSet rs = stmt.executeQuery()) {
-                        if (rs.next()) {
-                            oldQty = rs.getInt("qty");
-                        } else {
-                            throw new IllegalStateException("Item not found in cart");
-                        }
-                    }
-                }
+                Cart cart = loadCartAggregate(connection, cartId);
 
-                String updateCartSql = "UPDATE cart SET number_of_items = number_of_items + ? WHERE id = ?";
-                try (PreparedStatement stmt = connection.prepareStatement(updateCartSql)) {
-                    stmt.setInt(1, item.qty() - oldQty);
-                    stmt.setObject(2, cartId, Types.OTHER);
-                    stmt.executeUpdate();
-                }
+                CartItem existing = findItem(cart, itemId);
+                int oldQty = existing.getQty();
+                cart.changeItemQty(itemId, req.qty());
 
-                String updateItemSql = "UPDATE cart_item SET qty = ? WHERE id = ? AND cart_id = ?";
-                try (PreparedStatement stmt = connection.prepareStatement(updateItemSql)) {
-                    stmt.setInt(1, item.qty());
-                    stmt.setObject(2, itemId, Types.OTHER);
-                    stmt.setObject(3, cartId, Types.OTHER);
-                    int rowsAffected = stmt.executeUpdate();
-                    if (rowsAffected == 0) {
-                        throw new IllegalStateException("Item not found in cart");
-                    }
-                }
-
-                // Walidacja po update
-                validateCartOrThrow(connection, cartId);
+                updateItemQty(connection, cartId, itemId, req.qty());
+                updateCartItemsCountAbsolute(connection, cartId, cart.getNumberOfItems());
 
                 connection.commit();
-            } catch (SQLException | RuntimeException ex) {
+            } catch (RuntimeException | SQLException ex) {
                 try { connection.rollback(); } catch (SQLException ignore) {}
                 throw new IllegalStateException("Error updating item in cart", ex);
             } finally {
@@ -218,48 +135,20 @@ public class CartService {
         try (Connection connection = dataSource.getConnection()) {
             connection.setAutoCommit(false);
             try {
-                for (ChangeNumberOfItemRequest req : requests) {
-                    if (req.qty() <= 0) {
-                        throw new IllegalArgumentException("Quantity must be > 0 for all items");
-                    }
+                Cart cart = loadCartAggregate(connection, cartId);
 
-                    int oldQty = 0;
-                    String selectItemSql = "SELECT qty FROM cart_item WHERE id = ? AND cart_id = ?";
-                    try (PreparedStatement stmt = connection.prepareStatement(selectItemSql)) {
-                        stmt.setObject(1, req.itemId(), Types.OTHER);
-                        stmt.setObject(2, cartId, Types.OTHER);
-                        try (ResultSet rs = stmt.executeQuery()) {
-                            if (rs.next()) {
-                                oldQty = rs.getInt("qty");
-                            } else {
-                                throw new IllegalStateException("Item not found in cart");
-                            }
-                        }
-                    }
-
-                    String updateCartSql = "UPDATE cart SET number_of_items = number_of_items + ? WHERE id = ?";
-                    try (PreparedStatement stmt = connection.prepareStatement(updateCartSql)) {
-                        stmt.setInt(1, req.qty() - oldQty);
-                        stmt.setObject(2, cartId, Types.OTHER);
-                        stmt.executeUpdate();
-                    }
-
-                    String updateItemSql = "UPDATE cart_item SET qty = ? WHERE id = ? AND cart_id = ?";
-                    try (PreparedStatement stmt = connection.prepareStatement(updateItemSql)) {
-                        stmt.setInt(1, req.qty());
-                        stmt.setObject(2, req.itemId(), Types.OTHER);
-                        stmt.setObject(3, cartId, Types.OTHER);
-                        int rowsAffected = stmt.executeUpdate();
-                        if (rowsAffected == 0) {
-                            throw new IllegalStateException("Item not found in cart");
-                        }
-                    }
+                for (ChangeNumberOfItemRequest r : requests) {
+                    cart.changeItemQty(r.itemId(), r.qty());
                 }
 
-                validateCartOrThrow(connection, cartId);
+                for (ChangeNumberOfItemRequest r : requests) {
+                    updateItemQty(connection, cartId, r.itemId(), r.qty());
+                }
+
+                updateCartItemsCountAbsolute(connection, cartId, cart.getNumberOfItems());
 
                 connection.commit();
-            } catch (SQLException | RuntimeException ex) {
+            } catch (RuntimeException | SQLException ex) {
                 try { connection.rollback(); } catch (SQLException ignore) {}
                 throw new RuntimeException("Error updating items in cart", ex);
             } finally {
@@ -270,43 +159,97 @@ public class CartService {
         }
     }
 
-    private void validateCartOrThrow(Connection connection, UUID cartId) throws SQLException {
-        String badQtySql = "SELECT COUNT(*) FROM cart_item WHERE cart_id = ? AND qty <= 0";
-        try (PreparedStatement stmt = connection.prepareStatement(badQtySql)) {
+    private Cart loadCartAggregate(Connection connection, UUID cartId) throws SQLException {
+        UUID id;
+        OffsetDateTime createdAt;
+        int numberOfItems;
+        int version;
+
+        String selectCartSql = "SELECT id, created_at, number_of_items, version FROM cart WHERE id = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(selectCartSql)) {
             stmt.setObject(1, cartId, Types.OTHER);
             try (ResultSet rs = stmt.executeQuery()) {
-                rs.next();
-                if (rs.getInt(1) > 0) {
-                    throw new IllegalStateException("Cart contains items with non-positive quantity");
+                if (!rs.next()) {
+                    throw new IllegalStateException("Cart not found: " + cartId);
+                }
+                id = (UUID) rs.getObject("id");
+                createdAt = rs.getObject("created_at", OffsetDateTime.class);
+                numberOfItems = rs.getInt("number_of_items");
+                version = rs.getInt("version");
+            }
+        }
+
+        List<CartItem> items = new ArrayList<>();
+        String selectItemsSql = "SELECT id, product_code, price, currency, qty FROM cart_item WHERE cart_id = ?";
+        try (PreparedStatement itemStmt = connection.prepareStatement(selectItemsSql)) {
+            itemStmt.setObject(1, cartId, Types.OTHER);
+            try (ResultSet itemRs = itemStmt.executeQuery()) {
+                while (itemRs.next()) {
+                    UUID itemId = (UUID) itemRs.getObject("id");
+                    String productCode = itemRs.getString("product_code");
+                    BigDecimal price = itemRs.getBigDecimal("price");
+                    String currency = itemRs.getString("currency");
+                    int qty = itemRs.getInt("qty");
+
+                    items.add(new CartItem(itemId, productCode, price, currency, qty));
                 }
             }
         }
 
-        String distinctCurrencySql = "SELECT COUNT(DISTINCT currency) FROM cart_item WHERE cart_id = ?";
-        try (PreparedStatement stmt = connection.prepareStatement(distinctCurrencySql)) {
-            stmt.setObject(1, cartId, Types.OTHER);
-            try (ResultSet rs = stmt.executeQuery()) {
-                rs.next();
-                int distinct = rs.getInt(1);
-                if (distinct > 1) {
-                    throw new IllegalStateException("All items in the cart must have the same currency");
-                }
+        return new Cart(id, createdAt, numberOfItems, version, items);
+    }
+
+    private void insertItem(Connection connection, UUID cartId, CartItem item) throws SQLException {
+        String insertItemSql = "INSERT INTO cart_item (id, cart_id, product_code, price, currency, qty) VALUES (?, ?, ?, ?, ?, ?)";
+        try (PreparedStatement stmt = connection.prepareStatement(insertItemSql)) {
+            stmt.setObject(1, item.getId(), Types.OTHER);
+            stmt.setObject(2, cartId, Types.OTHER);
+            stmt.setString(3, item.getProductCode());
+            stmt.setBigDecimal(4, item.getPrice());
+            stmt.setString(5, item.getCurrency());
+            stmt.setInt(6, item.getQty());
+            stmt.executeUpdate();
+        }
+    }
+
+    private void deleteItem(Connection connection, UUID cartId, UUID itemId) throws SQLException {
+        String deleteItemSql = "DELETE FROM cart_item WHERE id = ? AND cart_id = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(deleteItemSql)) {
+            stmt.setObject(1, itemId, Types.OTHER);
+            stmt.setObject(2, cartId, Types.OTHER);
+            int rows = stmt.executeUpdate();
+            if (rows == 0) {
+                throw new IllegalStateException("Item not found in cart");
             }
         }
     }
 
-    private void ensureCurrencyCompatible(Connection connection, UUID cartId, String newCurrency) throws SQLException {
-        String existingCurrencySql = "SELECT currency FROM cart_item WHERE cart_id = ? LIMIT 1";
-        try (PreparedStatement stmt = connection.prepareStatement(existingCurrencySql)) {
-            stmt.setObject(1, cartId, Types.OTHER);
-            try (ResultSet rs = stmt.executeQuery()) {
-                if (rs.next()) {
-                    String existing = rs.getString("currency");
-                    if (existing != null && !existing.equals(newCurrency)) {
-                        throw new IllegalStateException("Currency mismatch: cart uses " + existing + " but item is " + newCurrency);
-                    }
-                }
+    private void updateItemQty(Connection connection, UUID cartId, UUID itemId, int newQty) throws SQLException {
+        String updateItemSql = "UPDATE cart_item SET qty = ? WHERE id = ? AND cart_id = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(updateItemSql)) {
+            stmt.setInt(1, newQty);
+            stmt.setObject(2, itemId, Types.OTHER);
+            stmt.setObject(3, cartId, Types.OTHER);
+            int rows = stmt.executeUpdate();
+            if (rows == 0) {
+                throw new IllegalStateException("Item not found in cart");
             }
         }
+    }
+
+    private void updateCartItemsCountAbsolute(Connection connection, UUID cartId, int absoluteCount) throws SQLException {
+        String updateCartSql = "UPDATE cart SET number_of_items = ? WHERE id = ?";
+        try (PreparedStatement stmt = connection.prepareStatement(updateCartSql)) {
+            stmt.setInt(1, absoluteCount);
+            stmt.setObject(2, cartId, Types.OTHER);
+            stmt.executeUpdate();
+        }
+    }
+
+    private CartItem findItem(Cart cart, UUID itemId) {
+        return cart.getItems().stream()
+                .filter(i -> i.getId().equals(itemId))
+                .findFirst()
+                .orElseThrow(() -> new IllegalStateException("Item not found in cart"));
     }
 }
